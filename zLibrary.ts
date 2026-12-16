@@ -20,7 +20,7 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   id = 'zLibrary';
   name = 'Z-Library';
   site = 'https://z-library.im';
-  version = '1.0.1';
+  version = '1.0.2';
   icon = 'src/multi/zLibrary/icon.png';
   private sessions = new Map<
     string,
@@ -121,12 +121,23 @@ class ZLibraryPlugin implements Plugin.PluginBase {
     return response.json();
   }
 
+  private async stage<T>(name: string, action: () => Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`${name}: ${message}`);
+    }
+  }
+
   private async openReader(novelPath: string, bookHtml?: string) {
     const cached = this.sessions.get(novelPath);
     if (cached && cached.expires > Date.now()) return cached.session;
     const $ = load(
       bookHtml ||
-        (await this.getHtml(this.resolveUrl(novelPath), 'h1.book-title')),
+        (await this.stage('book-page', () =>
+          this.getHtml(this.resolveUrl(novelPath), 'h1.book-title'),
+        )),
     );
     const readerUrl = $('a.reader-link').attr('href');
     if (
@@ -138,7 +149,9 @@ class ZLibraryPlugin implements Plugin.PluginBase {
           'This book does not offer Read Online. Download-only books are not supported.',
       });
     }
-    const readerHtml = await this.getHtml(readerUrl, '#reader-bootstrap');
+    const readerHtml = await this.stage('reader-page', () =>
+      this.getHtml(readerUrl, '#reader-bootstrap'),
+    );
     const reader = load(readerHtml);
     const bootstrap = JSON.parse(reader('#reader-bootstrap').text());
     const connection = bootstrap.connectionInfo;
@@ -153,24 +166,29 @@ class ZLibraryPlugin implements Plugin.PluginBase {
       Referer: readerUrl,
       'X-CSRF-TOKEN': csrf,
     };
-    const authResponse = checkResponse(
-      await fetchApi(`${origin}/api/auth/get-credentials`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          user_id: '',
-          user_key: '',
-          user_flush: 1,
-          client_key: connection.client_key,
-          signature: connection.signature,
-          extension: connection.extension,
-          source: connection.source,
-          user_token: '',
-          file_access_token: connection.file_access_token,
+    const credentials = await this.stage('auth', async () => {
+      const authResponse = checkResponse(
+        await fetchApi(`${origin}/api/auth/get-credentials`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            user_id: '',
+            user_key: '',
+            user_flush: 1,
+            client_key: connection.client_key,
+            signature: connection.signature,
+            extension: connection.extension,
+            source: connection.source,
+            user_token: '',
+            file_access_token: connection.file_access_token,
+          }),
         }),
-      }),
-    );
-    const credentials = await authResponse.json();
+      );
+      return (await authResponse.json()) as {
+        access_token?: string;
+        file_access_token?: string;
+      };
+    });
     if (!credentials.access_token || !credentials.file_access_token) {
       throw createPluginError(PluginError.AuthRequired);
     }
@@ -182,20 +200,26 @@ class ZLibraryPlugin implements Plugin.PluginBase {
       accessToken: credentials.access_token,
       configUrl: '',
     };
-    const prepared = (await this.readerRequest(
-      session,
-      `/api/prepare-book?source=${encodeURIComponent(session.source)}&extension=${encodeURIComponent(connection.extension)}&client_key=${encodeURIComponent(connection.client_key)}&signature=${encodeURIComponent(connection.signature)}`,
-    )) as { bookId?: number; type?: string };
+    const prepared = await this.stage('prepare-book', async () => {
+      return (await this.readerRequest(
+        session,
+        `/api/prepare-book?source=${encodeURIComponent(session.source)}&extension=${encodeURIComponent(connection.extension)}&client_key=${encodeURIComponent(connection.client_key)}&signature=${encodeURIComponent(connection.signature)}`,
+      )) as { bookId?: number; type?: string };
+    });
     if (!prepared.bookId || prepared.type !== 'FLOW') {
       throw createPluginError(PluginError.EmptyContent, {
         message:
           'Only books with a text-based online reader are supported (not scanned PDFs).',
       });
     }
-    const config = (await this.readerRequest(
-      session,
-      `/api/fetch-config?book_id=${prepared.bookId}&file_identifier=${encodeURIComponent(session.source)}`,
-    )) as { result?: { configURL?: string; book_info_token?: string } };
+    const config = await this.stage('fetch-config', async () => {
+      return (await this.readerRequest(
+        session,
+        `/api/fetch-config?book_id=${prepared.bookId}&file_identifier=${encodeURIComponent(session.source)}`,
+      )) as {
+        result?: { configURL?: string; book_info_token?: string };
+      };
+    });
     if (!config.result?.configURL || !config.result.book_info_token) {
       throw createPluginError(PluginError.InvalidResponse);
     }
@@ -269,15 +293,38 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   }
 
   async parseNovel(novelPath: string): Promise<Plugin.SourceNovel> {
-    const html = await this.getHtml(
-      this.resolveUrl(novelPath),
-      'h1.book-title',
+    try {
+      return await this.loadNovel(novelPath);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        path: novelPath,
+        name: 'Z-Library diagnostics',
+        chapters: [
+          {
+            name: message.slice(0, 800),
+            path: `${novelPath}#zlib=diagnostic`,
+            chapterNumber: 1,
+          },
+        ],
+      };
+    }
+  }
+
+  private async loadNovel(novelPath: string): Promise<Plugin.SourceNovel> {
+    const html = await this.stage('book-page', () =>
+      this.getHtml(this.resolveUrl(novelPath), 'h1.book-title'),
     );
     const $ = load(html);
     const name = $('h1.book-title').text().trim();
     if (!name) throw createPluginError(PluginError.NovelNotFound);
-    const session = await this.openReader(novelPath, html);
-    const opf = load(await this.resourceText(session, session.configUrl), {
+    const session = await this.stage('open-reader', () =>
+      this.openReader(novelPath, html),
+    );
+    const configXml = await this.stage('opf', () =>
+      this.resourceText(session, session.configUrl),
+    );
+    const opf = load(configXml, {
       xmlMode: true,
     });
     const items = new Map<string, string>();
@@ -291,7 +338,10 @@ class ZLibraryPlugin implements Plugin.PluginBase {
     const tocUrl = tocId ? items.get(tocId) : undefined;
     const titles = new Map<string, string>();
     if (tocUrl) {
-      const toc = load(await this.resourceText(session, tocUrl), {
+      const tocXml = await this.stage('ncx', () =>
+        this.resourceText(session, tocUrl),
+      );
+      const toc = load(tocXml, {
         xmlMode: true,
       });
       toc('navPoint').each((_, element) => {
