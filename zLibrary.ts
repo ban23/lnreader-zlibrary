@@ -20,7 +20,7 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   id = 'zLibrary';
   name = 'Z-Library';
   site = 'https://z-library.im';
-  version = '1.0.4';
+  version = '1.1.0';
   icon = 'src/multi/zLibrary/icon.png';
   private sessions = new Map<
     string,
@@ -356,25 +356,6 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   }
 
   async parseNovel(novelPath: string): Promise<Plugin.SourceNovel> {
-    try {
-      return await this.loadNovel(novelPath);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return {
-        path: novelPath,
-        name: 'Z-Library diagnostics',
-        chapters: [
-          {
-            name: message.slice(0, 800),
-            path: `${novelPath}#zlib=diagnostic`,
-            chapterNumber: 1,
-          },
-        ],
-      };
-    }
-  }
-
-  private async loadNovel(novelPath: string): Promise<Plugin.SourceNovel> {
     const html = await this.stage('book-page', () =>
       this.getHtml(this.resolveUrl(novelPath), 'h1.book-title'),
     );
