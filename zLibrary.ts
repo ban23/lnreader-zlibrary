@@ -20,7 +20,7 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   id = 'zLibrary';
   name = 'Z-Library';
   site = 'https://z-library.im';
-  version = '1.0.0';
+  version = '1.0.1';
   icon = 'src/multi/zLibrary/icon.png';
   private sessions = new Map<
     string,
@@ -90,7 +90,8 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   async popularNovels(pageNo: number): Promise<Plugin.NovelItem[]> {
     // The front page is a single curated list, not a paginated search.
     if (pageNo > 1) return [];
-    return this.parseListing(await this.getHtml(this.site, 'z-cover[title]'));
+    // The host checks textContent; covers have none, so wait for the list heading.
+    return this.parseListing(await this.getHtml(this.site, 'h2'));
   }
 
   async searchNovels(
