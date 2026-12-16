@@ -20,7 +20,7 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   id = 'zLibrary';
   name = 'Z-Library';
   site = 'https://z-library.im';
-  version = '1.0.2';
+  version = '1.0.3';
   icon = 'src/multi/zLibrary/icon.png';
   private sessions = new Map<
     string,
@@ -57,6 +57,54 @@ class ZLibraryPlugin implements Plugin.PluginBase {
         }
       }
       throw error;
+    }
+  }
+
+  private async getReaderHtml(url: string, selector: string): Promise<string> {
+    const readerOrigin = 'https://reader.z-library.im';
+    if (!url.startsWith(`${readerOrigin}/read/`)) {
+      throw createPluginError(PluginError.InvalidResponse);
+    }
+    try {
+      const response = await fetchApi(url);
+      const html = await response.text();
+      if (/DiamWall|Verifying your browser|Just a moment/i.test(html)) {
+        throw createPluginError(PluginError.Captcha, { status: 403, url });
+      }
+      checkResponse(response);
+      assertNoChallenge(html, url, response.url);
+      return html;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const originalSite = this.site;
+      try {
+        // The host only permits WebView loads for plugin.site. Swap it while
+        // loading the reader's own origin, then always restore the main site.
+        this.site = readerOrigin;
+        const result = await fetchViaWebview(url, {
+          waitForSelector: selector,
+          timeoutMs: 45000,
+        });
+        if (result.ok && result.html) {
+          if (/DiamWall|Verifying your browser/i.test(result.html)) {
+            throw createPluginError(PluginError.Captcha, {
+              status: 403,
+              url,
+            });
+          }
+          assertNoChallenge(result.html, url);
+          return result.html;
+        }
+        throw new Error('WebView returned no reader page');
+      } catch (fallbackError) {
+        const fallbackMessage =
+          fallbackError instanceof Error
+            ? fallbackError.message
+            : String(fallbackError);
+        throw new Error(`native: ${message} | webview: ${fallbackMessage}`);
+      } finally {
+        this.site = originalSite;
+      }
     }
   }
 
@@ -150,7 +198,7 @@ class ZLibraryPlugin implements Plugin.PluginBase {
       });
     }
     const readerHtml = await this.stage('reader-page', () =>
-      this.getHtml(readerUrl, '#reader-bootstrap'),
+      this.getReaderHtml(readerUrl, '#reader-bootstrap'),
     );
     const reader = load(readerHtml);
     const bootstrap = JSON.parse(reader('#reader-bootstrap').text());
