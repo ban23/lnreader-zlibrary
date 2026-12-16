@@ -20,7 +20,7 @@ class ZLibraryPlugin implements Plugin.PluginBase {
   id = 'zLibrary';
   name = 'Z-Library';
   site = 'https://z-library.im';
-  version = '1.0.3';
+  version = '1.0.4';
   icon = 'src/multi/zLibrary/icon.png';
   private sessions = new Map<
     string,
@@ -156,16 +156,20 @@ class ZLibraryPlugin implements Plugin.PluginBase {
     body?: unknown,
   ): Promise<unknown> {
     const separator = path.includes('?') ? '&' : '?';
-    const response = checkResponse(
-      await fetchApi(
-        `${session.origin}${path}${separator}access_token=${encodeURIComponent(session.accessToken)}`,
-        {
-          method: body === undefined ? 'GET' : 'POST',
-          headers: session.headers,
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        },
-      ),
+    const response = await fetchApi(
+      `${session.origin}${path}${separator}access_token=${encodeURIComponent(session.accessToken)}`,
+      {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: session.headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
     );
+    if (!response.ok) {
+      const preview = (await response.text())
+        .replace(/\s+/g, ' ')
+        .slice(0, 160);
+      throw new Error(`HTTP ${response.status}: ${preview}`);
+    }
     return response.json();
   }
 
@@ -211,12 +215,17 @@ class ZLibraryPlugin implements Plugin.PluginBase {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
+      Origin: origin,
       Referer: readerUrl,
       'X-CSRF-TOKEN': csrf,
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Site': 'same-origin',
+      'Sec-Fetch-Dest': 'empty',
     };
     const credentials = await this.stage('auth', async () => {
-      const authResponse = checkResponse(
-        await fetchApi(`${origin}/api/auth/get-credentials`, {
+      const authResponse = await fetchApi(
+        `${origin}/api/auth/get-credentials`,
+        {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -230,8 +239,14 @@ class ZLibraryPlugin implements Plugin.PluginBase {
             user_token: '',
             file_access_token: connection.file_access_token,
           }),
-        }),
+        },
       );
+      if (!authResponse.ok) {
+        const preview = (await authResponse.text())
+          .replace(/\s+/g, ' ')
+          .slice(0, 160);
+        throw new Error(`HTTP ${authResponse.status}: ${preview}`);
+      }
       return (await authResponse.json()) as {
         access_token?: string;
         file_access_token?: string;
